@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import '../main.dart' show AppColors, AppStyle;
 import '../services/api_key_service.dart';
 import '../widgets/reminder_settings_tile.dart';
+import 'parent_dashboard_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -79,6 +80,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    Card(
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 18, vertical: 6),
+                        leading: const Icon(Icons.family_restroom_rounded,
+                            color: AppColors.primaryText),
+                        title: const Text('Parent dashboard',
+                            style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textPrimary)),
+                        subtitle: const Text(
+                            'Time spent, scores and progress',
+                            style: TextStyle(color: AppColors.textMuted)),
+                        trailing: const Icon(Icons.chevron_right_rounded,
+                            color: AppColors.textFaint),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                              builder: (_) => const ParentDashboardScreen()),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 28),
                     const Text(
                       'Sarvam API Key',
                       style: TextStyle(

@@ -70,7 +70,15 @@ After each session: score + reviewable list of all questions with correct answer
 - Streak counter, average WPM, total words conquered (odometer display), sessions completed.
 - One-tap navigation to all features.
 
-### 4.6 Settings
+### 4.6 Parent Dashboard
+- Opened from the family icon on Home or from Settings. Read-only; for a parent checking progress on the student's device.
+- Range: last 7 days, last 30 days, or all time, with change vs the previous period.
+- Usage: time in app (foreground time per day, measured on device), active days, last active, a daily bar chart marking days with practice, and focused practice time (quiz + mock + sprint durations).
+- Scores: overall accuracy, mock test latest / best / trend (net score with negative marking), accuracy by section (practice + mock), Daily Sprint reading speed and accuracy, weakest and strongest topics, recent activity feed.
+- "Copy report" puts a plain-text summary on the clipboard to paste into WhatsApp / SMS.
+- Time tracking starts with this version; earlier app time is not known, earlier scores are included.
+
+### 4.7 Settings
 - Encrypted Sarvam API key management (Android Keystore / iOS Keychain via flutter_secure_storage).
 - **Daily reminder:** opt-in notification at a user-chosen time (default 7:00 PM, device time zone) nudging the user to finish the Daily Sprint. Today's reminder is skipped once a sprint is completed. Android, iOS and macOS; schedules a rolling 30-day window that is refreshed whenever the app opens.
 
@@ -114,6 +122,8 @@ TopicRecord        → section, topic, correct, date  (raw per-question log)
 MockAttempt        → date, duration, sections: List<MockSectionResult>
 MockSectionResult  → section, correct, wrong, unattempted, netScore
 DashboardStats     → streak, totalWordsRead, averageWpm, sessionsCount
+SprintSession      → date, wpm, wordsRead, score, total, durationSeconds  (one per sprint passage)
+Usage (per day)    → foreground seconds and app opens, keyed by yyyy-MM-dd
 PassageModel       → title, body, questions, flashcards, wordCount
 ```
 
@@ -123,7 +133,8 @@ All data stored locally in SharedPreferences (JSON-serialized). No cloud sync, n
 
 ```
 Home
-├── Settings
+├── Settings → Parent Dashboard
+├── Parent Dashboard
 ├── Daily Sprint → List → [Passage] Pacer → Questions → Results → Flashcards
 ├── Mock Test → Loading (Half/Full choice) → Taking → Results
 ├── Legal Reasoning → Quiz → Results
@@ -166,7 +177,7 @@ Home
 
 | # | Feature | Rationale |
 |---|---------|-----------|
-| H1 | **Performance Analytics Dashboard** | Students need trend charts (WPM over time, section-wise accuracy trends) to feel progress |
+| H1 | **Performance Analytics Dashboard** (parent view done, see 4.6) | Students need trend charts (WPM over time, section-wise accuracy trends) to feel progress |
 | H2 | **Question Deduplication / History** | Prevent identical Qs appearing across sessions; store recent question hashes |
 | H3 | **Offline Fallback Question Bank** | Bundle 200 static Qs per section so the app works without internet after first run |
 | H4 | **Mock Test History** | List past mock attempts with scores and date; allow reviewing any past test |

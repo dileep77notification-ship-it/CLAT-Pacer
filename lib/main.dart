@@ -27,6 +27,10 @@ import 'screens/brain_gym_screen.dart';
 import 'models/daily_sprint_models.dart';
 import 'services/daily_article_service.dart' show kDailySprintPassageCount;
 import 'services/notification_service.dart';
+import 'services/sprint_history_service.dart';
+import 'services/usage_tracker_service.dart';
+import 'models/activity_models.dart';
+import 'screens/parent_dashboard_screen.dart';
 import 'theme/app_theme.dart';
 import 'widgets/home_widgets.dart';
 
@@ -37,6 +41,7 @@ export 'theme/app_theme.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await NotificationService.instance.init();
+  await UsageTrackerService.instance.init();
   runApp(const ClatPacerApp());
 }
 
@@ -551,6 +556,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ],
               ),
             ),
+            IconButton(
+              tooltip: 'Parent dashboard',
+              icon: const Icon(Icons.family_restroom_rounded,
+                  color: AppColors.primaryText),
+              onPressed: () => _push(const ParentDashboardScreen()),
+            ),
+            const SizedBox(width: 4),
             _StreakPill(streak: stats.streak),
           ],
         ),
@@ -974,12 +986,14 @@ class _PassagePacerScreenState extends State<PassagePacerScreen> {
     _advancing = true;
     if (_timer.isActive) _timer.cancel();
     final wpm = _computeWpm();
+    final readingSeconds = DateTime.now().difference(_startTime).inSeconds;
 
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => QuestionsScreen(
           passage: widget.passage,
           wpm: wpm,
+          readingSeconds: readingSeconds,
         ),
       ),
     );
@@ -1094,7 +1108,16 @@ class _PassagePacerScreenState extends State<PassagePacerScreen> {
 class QuestionsScreen extends StatefulWidget {
   final PassageModel passage;
   final int wpm;
-  const QuestionsScreen({super.key, required this.passage, required this.wpm});
+
+  /// Time spent on the timed read, so the sprint's history row can record
+  /// the whole passage's duration (read + questions).
+  final int readingSeconds;
+  const QuestionsScreen({
+    super.key,
+    required this.passage,
+    required this.wpm,
+    this.readingSeconds = 0,
+  });
 
   @override
   State<QuestionsScreen> createState() => _QuestionsScreenState();
@@ -1104,6 +1127,8 @@ class _QuestionsScreenState extends State<QuestionsScreen> {
   late List<int?> _selected;
   late List<Set<int>> _struck; // which option indices are struck, per question
   int _currentIndex = 0;
+  final DateTime _questionsStart = DateTime.now();
+  bool _submitting = false;
 
   @override
   void initState() {
@@ -1141,12 +1166,26 @@ class _QuestionsScreenState extends State<QuestionsScreen> {
   }
 
   Future<void> _submit() async {
+    if (_submitting) return;
+    _submitting = true;
     int score = 0;
     for (var i = 0; i < widget.passage.questions.length; i++) {
       if (_selected[i] == widget.passage.questions[i].correctIndex) {
         score++;
       }
     }
+    // Saved here, not at "Finish Sprint", so the score is kept even if the
+    // flashcards are skipped. Feeds the Parent Dashboard.
+    await SprintHistoryService.record(SprintSession(
+      dateIso: dateKey(DateTime.now()),
+      wpm: widget.wpm,
+      wordsRead: widget.passage.wordCount,
+      score: score,
+      total: widget.passage.questions.length,
+      durationSeconds: widget.readingSeconds +
+          DateTime.now().difference(_questionsStart).inSeconds,
+    ));
+    if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ResultsScreen(
