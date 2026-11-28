@@ -28,6 +28,7 @@ import 'models/daily_sprint_models.dart';
 import 'services/daily_article_service.dart' show kDailySprintPassageCount;
 import 'services/notification_service.dart';
 import 'theme/app_theme.dart';
+import 'widgets/desktop_frame.dart';
 import 'widgets/home_widgets.dart';
 
 // Existing screens import AppColors / AppStyle / IconBadge / SectionHeader from
@@ -49,6 +50,8 @@ class ClatPacerApp extends StatelessWidget {
       title: 'CLAT Daily Sprint',
       debugShowCheckedModeBanner: false,
       theme: buildAppTheme(),
+      builder: (context, child) =>
+          DesktopFrame(child: child ?? const SizedBox.shrink()),
       home: const HomeScreen(),
     );
   }
