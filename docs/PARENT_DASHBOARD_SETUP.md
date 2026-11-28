@@ -96,7 +96,9 @@ One student syncing a few dozen times a day uses well under 1%.
 **Forgot the password?** Firebase console → Authentication → Users → ⋮ → Reset password.
 
 **Stop syncing?** On the phone, go to Settings → Parent dashboard sync → Sign out. To delete the data online,
-use Firebase console → Firestore → `families` → delete the document.
+open Firebase console → Firestore → `families` → your account's ID → `devices`, and delete **every document inside
+`devices`** (one per student device). Deleting only the `families/<id>` entry does not remove what's nested under it.
+To remove the account too, go to Authentication → Users → ⋮ → Delete account.
 
 **Testing locally without a real project** (developers):
 
