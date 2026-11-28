@@ -201,6 +201,26 @@ void main() {
     ]);
   });
 
+  test('recent activity only lists records inside the range', () {
+    final r = build(ReportRange.week, quizzes: [
+      const QuizAttempt(
+          section: QuizSection.quant,
+          dateIso: '2026-11-10', // outside the 7-day window
+          score: 5,
+          total: 10,
+          durationSeconds: 300),
+      const QuizAttempt(
+          section: QuizSection.english,
+          dateIso: '2026-11-27',
+          score: 6,
+          total: 10,
+          durationSeconds: 300),
+    ], mocks: [
+      mock('2026-11-01', 30, 5, 60),
+    ]);
+    expect(r.recent.map((a) => a.title), ['English & RC practice']);
+  });
+
   test('share text carries the key numbers', () {
     final r = build(ReportRange.week,
         seconds: {'2026-11-28': 3900},

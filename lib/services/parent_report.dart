@@ -346,13 +346,13 @@ class ParentReport {
         return c != 0 ? c : b.attempts.compareTo(a.attempts);
       });
 
-    // ---- Recent activity (newest first) --------------------------------
+    // ---- Recent activity in range (newest first) -----------------------
     // Records carry a date but no time, so within a day each kind keeps the
     // order it was saved in (later = more recent); across kinds the order
     // within one day is arbitrary but stable.
     final items = <(String, int, ActivityItem)>[];
     var seq = 0;
-    for (final a in quizzes) {
+    for (final a in q) {
       items.add((
         a.dateIso,
         seq++,
@@ -365,7 +365,7 @@ class ParentReport {
         )
       ));
     }
-    for (final a in mocks) {
+    for (final a in m) {
       items.add((
         a.dateIso,
         seq++,
@@ -381,7 +381,7 @@ class ParentReport {
         )
       ));
     }
-    for (final a in sprints) {
+    for (final a in s) {
       items.add((
         a.dateIso,
         seq++,
