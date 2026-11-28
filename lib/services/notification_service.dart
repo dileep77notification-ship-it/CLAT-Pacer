@@ -18,6 +18,10 @@ import 'package:timezone/timezone.dart' as tz;
 ///   hard-coded zone is needed, and each day is DST-correct.
 /// * Uses inexact alarms: no SCHEDULE_EXACT_ALARM permission is needed. On
 ///   Android the reminder may arrive a few minutes late; that is fine here.
+/// * On Windows the reminders are Windows toast notifications scheduled with
+///   the OS, so they still appear when the app is closed. Windows has no
+///   per-app permission prompt (the user controls it in Settings > System >
+///   Notifications), so [requestPermission] reports true there.
 /// * "Done today" is read from the same SharedPreferences value the Daily
 ///   Sprint streak uses ([_kLastCompleted]), so there is one source of truth.
 class NotificationService {
@@ -28,6 +32,12 @@ class NotificationService {
   static const int _idBase = 7000; // ids _idBase .. _idBase + _windowDays - 1
   static const String _channelId = 'daily_reminder';
   static const String _channelName = 'Daily reminder';
+
+  // Windows toast identity. Both values must stay fixed once released:
+  // changing them orphans reminders already scheduled with Windows.
+  static const String _windowsAppName = 'CLAT Pacer';
+  static const String _windowsAppUserModelId = 'ClatPacer.ClatPacer.Desktop';
+  static const String _windowsGuid = '5b0f2a6e-8c1d-4b7e-9f3a-2d6c8e4a1b97';
 
   static const String _kEnabled = 'reminder_enabled';
   static const String _kHour = 'reminder_hour';
@@ -63,7 +73,8 @@ class NotificationService {
       !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS ||
-          defaultTargetPlatform == TargetPlatform.macOS);
+          defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.windows);
 
   /// Call once from main() after WidgetsFlutterBinding.ensureInitialized().
   /// Never throws: a notification problem must not stop the app from starting.
@@ -76,11 +87,17 @@ class NotificationService {
         requestBadgePermission: false,
         requestSoundPermission: false,
       );
+      const windows = WindowsInitializationSettings(
+        appName: _windowsAppName,
+        appUserModelId: _windowsAppUserModelId,
+        guid: _windowsGuid,
+      );
       await _plugin.initialize(
         settings: const InitializationSettings(
           android: android,
           iOS: darwin,
           macOS: darwin,
+          windows: windows,
         ),
       );
       _ready = true;
@@ -144,6 +161,10 @@ class NotificationService {
           return await impl?.requestPermissions(
                   alert: true, badge: true, sound: true) ??
               false;
+        case TargetPlatform.windows:
+          // No runtime permission on Windows; toasts can only be turned off
+          // by the user in Windows Settings.
+          return true;
         default:
           return false;
       }
@@ -184,6 +205,7 @@ class NotificationService {
         ),
         iOS: DarwinNotificationDetails(),
         macOS: DarwinNotificationDetails(),
+        windows: WindowsNotificationDetails(),
       );
 
       for (var i = 0; i < _windowDays; i++) {
