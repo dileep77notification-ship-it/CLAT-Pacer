@@ -229,6 +229,82 @@ void main() {
       expect(t.sleeps.first, const Duration(seconds: 30));
     });
 
+    test('a Retry-After longer than the max wait fails fast and holds '
+        'every caller for the full time', () async {
+      var calls = 0;
+      final limiter = SarvamRateLimiter(
+        minSpacing: Duration.zero,
+        clock: t.clock,
+        sleep: t.sleep,
+      );
+      final client = SarvamClient(
+        httpClient: MockClient((_) async {
+          calls++;
+          return _rateLimited(headers: {'retry-after': '600'});
+        }),
+        limiter: limiter,
+        sleep: t.sleep,
+        clock: t.clock,
+        random: Random(1),
+      );
+
+      await expectLater(
+        client.postChat(apiKey: 'k', body: const {}),
+        throwsA(
+          isA<SarvamRequestException>()
+              .having((e) => e.kind, 'kind', SarvamErrorKind.rateLimited)
+              .having((e) => e.message, 'message', contains('10 minutes')),
+        ),
+      );
+      expect(calls, 1);
+
+      t.sleeps.clear();
+      await limiter.acquire();
+      expect(t.sleeps, [const Duration(minutes: 10)]);
+    });
+
+    test('the final throttled attempt still holds the limiter', () async {
+      final limiter = SarvamRateLimiter(
+        minSpacing: Duration.zero,
+        clock: t.clock,
+        sleep: t.sleep,
+      );
+      final client = SarvamClient(
+        httpClient: MockClient((_) async => http.Response('busy', 503)),
+        limiter: limiter,
+        sleep: t.sleep,
+        clock: t.clock,
+        random: Random(1),
+        maxAttempts: 1,
+      );
+
+      await expectLater(
+        client.postChat(apiKey: 'k', body: const {}),
+        throwsA(isA<SarvamRequestException>()),
+      );
+
+      await limiter.acquire();
+      expect(t.sleeps.single, greaterThanOrEqualTo(const Duration(seconds: 3)));
+    });
+
+    test('parses both Retry-After forms', () {
+      final now = DateTime.utc(2026, 10, 21, 7, 27, 30);
+      expect(
+        SarvamClient.parseRetryAfter('45', now),
+        const Duration(seconds: 45),
+      );
+      expect(
+        SarvamClient.parseRetryAfter('Wed, 21 Oct 2026 07:28:00 GMT', now),
+        const Duration(seconds: 30),
+      );
+      expect(
+        SarvamClient.parseRetryAfter('Wed, 21 Oct 2026 07:00:00 GMT', now),
+        Duration.zero,
+      );
+      expect(SarvamClient.parseRetryAfter('soon', now), isNull);
+      expect(SarvamClient.parseRetryAfter(null, now), isNull);
+    });
+
     test('gives up after maxAttempts on repeated 503', () async {
       var calls = 0;
       final client = clientFor((_) async {

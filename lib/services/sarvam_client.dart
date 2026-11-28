@@ -63,6 +63,12 @@ const Duration kSarvamMinRequestSpacing = Duration(seconds: 3);
 const Duration kSarvamRequestTimeout = Duration(seconds: 90);
 
 const int kSarvamMaxAttempts = 5;
+
+/// Longest the client will sit and wait inside one call. If Sarvam asks for
+/// a longer pause (via Retry-After), the call fails straight away with a
+/// "try again in N minutes" message instead of retrying early, and the
+/// shared limiter still holds every caller for the full requested time.
+const Duration kSarvamMaxRetryWait = Duration(minutes: 2);
 const Duration _kBackoffBase = Duration(seconds: 4);
 const Duration _kBackoffCap = Duration(seconds: 60);
 
@@ -189,6 +195,7 @@ class SarvamClient {
   final SarvamRateLimiter limiter;
   final SarvamSleep _sleep;
   final Random _random;
+  final SarvamClock _now;
   final int maxAttempts;
   final Duration timeout;
 
@@ -197,12 +204,14 @@ class SarvamClient {
     SarvamRateLimiter? limiter,
     SarvamSleep? sleep,
     Random? random,
+    SarvamClock? clock,
     this.maxAttempts = kSarvamMaxAttempts,
     this.timeout = kSarvamRequestTimeout,
   }) : _httpClient = httpClient,
        _sleep = sleep ?? Future<void>.delayed,
        _random = random ?? Random(),
-       limiter = limiter ?? SarvamRateLimiter(sleep: sleep);
+       _now = clock ?? DateTime.now,
+       limiter = limiter ?? SarvamRateLimiter(sleep: sleep, clock: clock);
 
   /// POSTs [body] to the chat-completions endpoint and returns the raw
   /// response body of the first 200. Throws [SarvamRequestException]
@@ -269,27 +278,36 @@ class SarvamClient {
         );
       }
 
-      if (isLast) {
+      final retryAfter = parseRetryAfter(
+        response.headers['retry-after'],
+        _now(),
+      );
+      var wait = backoffFor(attempt);
+      if (retryAfter != null && retryAfter > wait) wait = retryAfter;
+      if (status == 429 || status == 503) {
+        // Everyone waits, not just this request — including when this call
+        // is about to give up, so a user's immediate retry (or another
+        // screen) doesn't walk straight into the same limit.
+        limiter.holdFor(wait);
+      }
+
+      if (isLast || wait > kSarvamMaxRetryWait) {
+        final when = wait > const Duration(seconds: 90)
+            ? 'in about ${(wait.inSeconds / 60).ceil()} minutes'
+            : 'in a minute';
         throw status == 429
             ? SarvamRequestException(
                 SarvamErrorKind.rateLimited,
-                'Sarvam is rate-limiting requests right now. Try again in a minute.',
+                'Sarvam is rate-limiting requests right now. Try again $when.',
                 statusCode: status,
               )
             : SarvamRequestException(
                 SarvamErrorKind.unavailable,
-                'Sarvam is busy right now (HTTP $status). Try again in a minute.',
+                'Sarvam is busy right now (HTTP $status). Try again $when.',
                 statusCode: status,
               );
       }
 
-      final retryAfter = _retryAfter(response.headers['retry-after']);
-      var wait = backoffFor(attempt);
-      if (retryAfter != null && retryAfter > wait) wait = retryAfter;
-      if (status == 429 || status == 503) {
-        // Everyone waits, not just this request.
-        limiter.holdFor(wait);
-      }
       onRetry?.call(
         attempt,
         status == 429 ? 'Sarvam is rate-limiting requests' : 'Sarvam is busy',
@@ -322,11 +340,39 @@ class SarvamClient {
         : http.post(uri, headers: headers, body: encodedBody);
   }
 
-  static Duration? _retryAfter(String? header) {
+  static const _months = {
+    'Jan': 1, 'Feb': 2, 'Mar': 3, 'Apr': 4, 'May': 5, 'Jun': 6, //
+    'Jul': 7, 'Aug': 8, 'Sep': 9, 'Oct': 10, 'Nov': 11, 'Dec': 12,
+  };
+
+  static final _httpDate = RegExp(
+    r'^[A-Za-z]{3}, (\d{1,2}) ([A-Za-z]{3}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$',
+  );
+
+  /// Parses a Retry-After header in either form HTTP allows — delay seconds
+  /// ("30") or an HTTP-date ("Wed, 21 Oct 2026 07:28:00 GMT") — into how
+  /// long to wait from [now]. Returns null if absent or unparseable. Done by
+  /// hand rather than with dart:io's HttpDate so the web build still works.
+  static Duration? parseRetryAfter(String? header, DateTime now) {
     if (header == null) return null;
-    final seconds = int.tryParse(header.trim());
-    if (seconds == null || seconds < 0) return null;
-    return Duration(seconds: min(seconds, 120));
+    final value = header.trim();
+
+    final seconds = int.tryParse(value);
+    if (seconds != null) return seconds < 0 ? null : Duration(seconds: seconds);
+
+    final m = _httpDate.firstMatch(value);
+    final month = m == null ? null : _months[m.group(2)];
+    if (m == null || month == null) return null;
+    final at = DateTime.utc(
+      int.parse(m.group(3)!),
+      month,
+      int.parse(m.group(1)!),
+      int.parse(m.group(4)!),
+      int.parse(m.group(5)!),
+      int.parse(m.group(6)!),
+    );
+    final wait = at.difference(now.toUtc());
+    return wait.isNegative ? Duration.zero : wait;
   }
 
   static String? _errorMessage(String body) {
