@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "447895595259",
+    "project_id": "clat-pacer-family",
+    "storage_bucket": "clat-pacer-family.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:447895595259:android:1ca703b364883c2596285e",
+        "android_client_info": {
+          "package_name": "com.example.clat_pacer"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "447895595259-fuqgjo6r05akrmasicjddl3u577rad5u.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBBmjKLUBNT9gxa1nHjoIg8t0K0OqUQaGM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "447895595259-fuqgjo6r05akrmasicjddl3u577rad5u.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
