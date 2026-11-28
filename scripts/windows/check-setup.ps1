@@ -39,7 +39,7 @@ function Fail($msg, $fix) {
 # 1. Flutter
 $flutter = Get-Command flutter -ErrorAction SilentlyContinue
 if ($flutter) {
-  $ver = (& flutter --version 2>$null | Select-Object -First 1)
+  $ver = (& flutter --version 2>&1 | Where-Object { "$_".Trim() } | Select-Object -First 1)
   Pass "Flutter found: $ver"
 } else {
   Fail 'Flutter is not on PATH.' `
