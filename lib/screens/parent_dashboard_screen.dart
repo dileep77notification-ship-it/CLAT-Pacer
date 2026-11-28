@@ -2,7 +2,8 @@
 // PARENT DASHBOARD
 // A read-only view for a parent: how much the student uses the app and how
 // they are scoring. All numbers come from ParentReport (services/
-// parent_report.dart), built from data already stored on this device. The
+// parent_report.dart), built from on-device data in the app, or from the
+// synced copy in the hosted web dashboard (main_parent_web.dart). The
 // "Copy report" button puts a plain-text summary on the clipboard to paste
 // into WhatsApp / SMS / email.
 // ============================================================================
@@ -10,34 +11,27 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
-import '../main.dart' show StorageService, DashboardStats;
-import '../models/mock_models.dart';
-import '../models/quiz_models.dart';
-import '../models/topic_performance_models.dart';
 import '../models/activity_models.dart';
-import '../services/mock_storage_service.dart';
+import '../models/topic_performance_models.dart';
+import '../services/local_parent_data.dart';
+import '../services/parent_data.dart';
 import '../services/parent_report.dart';
-import '../services/quiz_storage_service.dart';
-import '../services/sprint_history_service.dart';
-import '../services/topic_performance_service.dart';
-import '../services/usage_tracker_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/home_widgets.dart' show AppPill;
 
-/// Raw inputs, loaded once; switching the range only re-aggregates.
-class _RawData {
-  final UsageSnapshot usage;
-  final List<QuizAttempt> quizzes;
-  final List<MockAttempt> mocks;
-  final List<SprintSession> sprints;
-  final List<TopicRecord> topics;
-  final int streak;
-  const _RawData(this.usage, this.quizzes, this.mocks, this.sprints,
-      this.topics, this.streak);
-}
-
 class ParentDashboardScreen extends StatefulWidget {
-  const ParentDashboardScreen({super.key});
+  /// Where the numbers come from. Defaults to this device's storage; the
+  /// hosted web dashboard passes a loader that reads the synced copy.
+  final Future<ParentData> Function() loader;
+
+  /// Extra app-bar actions (e.g. "Sign out" on the web dashboard).
+  final List<Widget> actions;
+
+  const ParentDashboardScreen({
+    super.key,
+    this.loader = loadLocalParentData,
+    this.actions = const [],
+  });
 
   @override
   State<ParentDashboardScreen> createState() => _ParentDashboardScreenState();
@@ -45,36 +39,17 @@ class ParentDashboardScreen extends StatefulWidget {
 
 class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
   ReportRange _range = ReportRange.week;
-  late Future<_RawData> _data;
+  late Future<ParentData> _data;
 
   @override
   void initState() {
     super.initState();
-    _data = _load();
+    _data = widget.loader();
   }
 
-  Future<_RawData> _load() async {
-    // Credit the time spent up to now (including on this screen's parent).
-    await UsageTrackerService.instance.flushNow();
-    final results = await Future.wait([
-      UsageTrackerService.load(),
-      QuizStorageService.loadAttempts(),
-      MockStorageService.loadAttempts(),
-      SprintHistoryService.load(),
-      TopicPerformanceService.loadRecords(),
-      StorageService.loadStats(),
-    ]);
-    return _RawData(
-      results[0] as UsageSnapshot,
-      results[1] as List<QuizAttempt>,
-      results[2] as List<MockAttempt>,
-      results[3] as List<SprintSession>,
-      results[4] as List<TopicRecord>,
-      (results[5] as DashboardStats).streak,
-    );
-  }
+  Future<ParentData> _load() => widget.loader();
 
-  ParentReport _build(_RawData d) => ParentReport.build(
+  ParentReport _build(ParentData d) => ParentReport.build(
         range: _range,
         now: DateTime.now(),
         usage: d.usage,
@@ -95,7 +70,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<_RawData>(
+    return FutureBuilder<ParentData>(
       future: _data,
       builder: (context, snap) {
         final report = snap.hasData ? _build(snap.data!) : null;
@@ -103,6 +78,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
           appBar: AppBar(
             title: const Text('Parent Dashboard'),
             actions: [
+              ...widget.actions,
               if (report != null)
                 IconButton(
                   tooltip: 'Copy report',
@@ -132,7 +108,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
                       child: Center(
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 720),
-                          child: _content(report),
+                          child: _content(report, snap.data!.syncedAt),
                         ),
                       ),
                     ),
@@ -141,7 +117,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
     );
   }
 
-  Widget _content(ParentReport r) {
+  Widget _content(ParentReport r, DateTime? synced) {
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(
@@ -149,6 +125,12 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
       children: [
         _rangePicker(),
         const SizedBox(height: 16),
+        if (synced != null)
+          _Note('Last synced from the student\'s app '
+              '${_relativeDay(dateKey(synced.toLocal()), r.today)} at '
+              '${synced.toLocal().hour.toString().padLeft(2, '0')}:'
+              '${synced.toLocal().minute.toString().padLeft(2, '0')}. '
+              'It syncs whenever the app is closed or put in the background.'),
         if (r.trackingSince != null &&
             r.trackingSince!.compareTo(dateKey(r.today
                     .subtract(Duration(days: r.daysCovered - 1)))) >
