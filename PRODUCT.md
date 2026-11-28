@@ -102,7 +102,7 @@ After each session: score + reviewable list of all questions with correct answer
 **Sarvam API**
 - Endpoint: `https://api.sarvam.ai/v1/chat/completions`
 - Auth: Bearer token (encrypted on device)
-- Rate limits: not publicly documented; app retries on 429
+- Rate limits: documented per account in requests/min — sarvam-105b models 60/min on Pay-as-you-go, 200 Pro, 300 Growth (docs.sarvam.ai, Nov 2026). All calls go through `SarvamClient`, which caps the app at 20/min with ≥3 s between requests and retries 429/503 with exponential backoff + jitter (honouring Retry-After); 402 (out of credits) and 401/403 fail fast
 - Batching: 6 questions per request, 10-second pause between batches
 - Retry: exponential backoff (5s → 15s → 30s)
 
@@ -158,7 +158,7 @@ Home
 
 | Constraint | Detail |
 |------------|--------|
-| Sarvam free-tier rate limit | unpublished limits (Groq-era 8k tokens/min pacing kept); batching adds ~30 s to full mock generation |
+| Sarvam rate limit | 60 req/min on Pay-as-you-go for sarvam-105b; app's sequential calls run ~2-6/min, shared limiter + backoff absorb 429/503 bursts |
 | No cross-device sync | All data local; uninstalling the app loses all history |
 | No question deduplication | Each session generates fresh Qs; no guarantee of zero overlap across sessions |
 | No offline question fallback | If Sarvam is unreachable, the app cannot generate questions |

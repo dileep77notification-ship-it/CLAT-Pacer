@@ -64,9 +64,9 @@ const MockConfig kHalfMockConfig = MockConfig(
 /// Full-scale mock, matching the real CLAT UG's ~120-question/120-minute
 /// pattern: English 20, GK/CA 30, Legal Reasoning 30, Logical Reasoning 28,
 /// Quant 12 = 120 total. Generation paces itself exactly like the half
-/// config (same per-section/per-batch pauses in SarvamService and
-/// _kSectionPause below) — it just takes roughly twice as long to generate,
-/// since nothing about the batching/backoff machinery changes with size.
+/// config (same batching in SarvamService, same SarvamClient limiter) — it
+/// just takes roughly twice as long to generate, since nothing about the
+/// batching/backoff machinery changes with size.
 const MockConfig kFullMockConfig = MockConfig(
   name: 'Full-Length Mock',
   durationMinutes: 120,
@@ -106,10 +106,9 @@ class MockGenerationProgress {
   });
 }
 
-// Same pacing constant Sarvam's own generators use between batches — applied
-// here too between SECTIONS, since switching sections is still back-to-back
-// Sarvam traffic against the same free-tier tokens/minute cap.
-const Duration _kSectionPause = Duration(seconds: 10);
+// No fixed pause between sections: every Sarvam request goes through
+// SarvamClient's shared limiter, which paces section-to-section traffic the
+// same way it paces batches within a section.
 
 class MockGeneratorService {
   static Future<List<QuizQuestion>> generate({
@@ -123,10 +122,6 @@ class MockGeneratorService {
 
     for (var i = 0; i < config.sections.length; i++) {
       final spec = config.sections[i];
-
-      if (i > 0) {
-        await Future.delayed(_kSectionPause);
-      }
 
       void reportSectionProgress(int generatedInSection, int sectionTotal) {
         onProgress?.call(MockGenerationProgress(

@@ -12,28 +12,23 @@
 // passage is still generated with its own Sarvam call, same shape and same
 // ~3500 max_tokens budget as the original single-passage design — doing one
 // giant call for 4 passages at once would multiply output tokens ~4x and
-// risk tripping Sarvam's rate limit (Sarvam's limits are undocumented; tune if you see 429s) in a single
-// request. Sequential calls paced 10s apart (matching SarvamService's
-// batching convention elsewhere in this app) are slower but safe, and a
-// failure on one slot doesn't cost the others — same "skip what fails"
-// resilience RssService already uses for feeds.
+// make one very long, fragile request. Sequential calls (paced and retried
+// by SarvamClient, see sarvam_client.dart for Sarvam's documented limits)
+// mean a failure on one slot doesn't cost the others — same "skip what
+// fails" resilience RssService already uses for feeds.
 // ============================================================================
 
 import 'dart:convert';
-import 'package:http/http.dart' as http;
 import '../models/daily_sprint_models.dart';
 import 'rss_service.dart';
+import 'sarvam_client.dart';
 
 const String _kSarvamModel = 'sarvam-105b-conversations';
-const String _kSarvamChatUrl =
-    'https://api.sarvam.ai/v1/chat/completions';
 
-const int _kMaxAttempts = 4;
-const List<Duration> _kRetryDelays = [
-  Duration(seconds: 5),
-  Duration(seconds: 15),
-  Duration(seconds: 30),
-];
+/// How many times one story slot is attempted when Sarvam returns a passage
+/// that is too short. Network/429/503 retries happen inside SarvamClient and
+/// don't count against this.
+const int _kMaxContentAttempts = 3;
 
 /// How many passages a full Daily Sprint tries to produce. May return fewer
 /// if the headline pool runs out of distinct CLAT-relevant stories or a
@@ -45,11 +40,6 @@ const List<Duration> _kRetryDelays = [
 /// the next feature's own request. 3 leaves more headroom.
 const int kDailySprintPassageCount = 3;
 
-/// Pause between each passage's Sarvam call. Widened from 10s to 15s for the
-/// same reason as the count drop above — more breathing room under the
-/// free-tier rate limit, at the cost of a slightly longer total wait.
-const Duration _kBetweenPassagesPause = Duration(seconds: 15);
-
 /// Reports what's actually happening during generateTodaysSprints, so a
 /// loading screen can show real status instead of a static guess — a slow
 /// run (e.g. retrying after a 429) should look visibly different from a
@@ -58,7 +48,11 @@ typedef SprintProgress = void Function(String message);
 
 class DailyArticleException implements Exception {
   final String message;
-  DailyArticleException(this.message);
+
+  /// True when retrying the next story can't help either (bad API key, no
+  /// credits), so the whole sprint should stop instead of skipping a slot.
+  final bool fatal;
+  DailyArticleException(this.message, {this.fatal = false});
   @override
   String toString() => message;
 }
@@ -138,8 +132,8 @@ class DailyArticleService {
           apiKey: apiKey,
           headlinesText: headlinesTextOf(candidates),
           excludeHeadlines: usedHeadlines,
-          onRetry: (attempt, reason) => onProgress?.call(
-              'Story ${i + 1} of $count — $reason, retrying (attempt ${attempt + 1} of $_kMaxAttempts)…'),
+          onRetry: (reason, wait) => onProgress?.call(
+              'Story ${i + 1} of $count — $reason, retrying in ${(wait.inMilliseconds / 1000).ceil()}s…'),
         );
         passages.add(result.passage);
         usedHeadlines.add(result.sourceHeadline);
@@ -147,17 +141,11 @@ class DailyArticleService {
         // instruction, so also take the used story out of the list it sees.
         _removeBestMatch(candidates, result.sourceHeadline);
       } catch (e) {
+        if (e is DailyArticleException && e.fatal) rethrow;
         lastError = e;
         onProgress?.call('Story ${i + 1} of $count failed — skipping it.');
         // Skip this slot and keep going — one failed passage shouldn't
         // cost the rest of the day's set.
-      }
-
-      final isLast = i == count - 1;
-      if (!isLast) {
-        onProgress?.call('Pausing briefly before the next story '
-            '(keeps Sarvam\'s rate limit happy)…');
-        await Future.delayed(_kBetweenPassagesPause);
       }
     }
 
@@ -173,83 +161,55 @@ class DailyArticleService {
     required String apiKey,
     required String headlinesText,
     required List<String> excludeHeadlines,
-    void Function(int attempt, String reason)? onRetry,
+    void Function(String reason, Duration wait)? onRetry,
   }) async {
-    for (var attempt = 1; attempt <= _kMaxAttempts; attempt++) {
-      http.Response response;
+    for (var attempt = 1;; attempt++) {
+      String responseBody;
       try {
-        response = await http
-            .post(
-              Uri.parse(_kSarvamChatUrl),
-              headers: {
-                'Authorization': 'Bearer $apiKey',
-                'api-subscription-key': apiKey,
-                'Content-Type': 'application/json',
+        responseBody = await SarvamClient.instance.postChat(
+          apiKey: apiKey,
+          body: {
+            'model': _kSarvamModel,
+            'messages': [
+              {
+                'role': 'system',
+                'content': _systemPrompt(excludeHeadlines),
               },
-              body: jsonEncode({
-                'model': _kSarvamModel,
-                'messages': [
-                  {
-                    'role': 'system',
-                    'content': _systemPrompt(excludeHeadlines),
-                  },
-                  {
-                    'role': 'user',
-                    'content':
-                        "Today's headlines:\n$headlinesText\n\nPick the single most CLAT-relevant story not already covered and generate the passage, questions, and flashcards via the submit_daily_passage tool.",
-                  },
-                ],
-                'tools': [_submitDailyPassageTool],
-                'tool_choice': {
-                  'type': 'function',
-                  'function': {'name': 'submit_daily_passage'},
-                },
-                'max_tokens': 3500,
-              }),
-            )
-            .timeout(const Duration(seconds: 60));
-      } catch (e) {
-        if (attempt < _kMaxAttempts) {
-          onRetry?.call(attempt, 'network error');
-          await Future.delayed(_kRetryDelays[attempt - 1]);
-          continue;
-        }
-        throw DailyArticleException('Network error — $e');
-      }
-
-      if (response.statusCode == 401 || response.statusCode == 403) {
+              {
+                'role': 'user',
+                'content':
+                    "Today's headlines:\n$headlinesText\n\nPick the single most CLAT-relevant story not already covered and generate the passage, questions, and flashcards via the submit_daily_passage tool.",
+              },
+            ],
+            'tools': [_submitDailyPassageTool],
+            'tool_choice': {
+              'type': 'function',
+              'function': {'name': 'submit_daily_passage'},
+            },
+            'max_tokens': 3500,
+          },
+          onRetry: (_, reason, wait) => onRetry?.call(reason, wait),
+        );
+      } on SarvamRequestException catch (e) {
         throw DailyArticleException(
-            'API key was rejected. Check it in Settings.');
+          e.message,
+          fatal: e.kind == SarvamErrorKind.auth ||
+              e.kind == SarvamErrorKind.noCredits,
+        );
       }
 
-      if (response.statusCode == 429 || response.statusCode == 503) {
-        if (attempt < _kMaxAttempts) {
-          onRetry?.call(attempt, 'Sarvam is rate-limiting requests');
-          await Future.delayed(_kRetryDelays[attempt - 1]);
-          continue;
-        }
-        throw DailyArticleException(
-            'Sarvam is rate-limiting requests right now. Try again in a minute.');
-      }
-
-      if (response.statusCode != 200) {
-        throw DailyArticleException('Sarvam returned HTTP ${response.statusCode}.');
-      }
-
-      final parsed = _parsePassage(response.body);
+      final parsed = _parsePassage(responseBody);
 
       // Observed in testing: the model sometimes returns a ~290-word passage
       // despite the 450-500 target. Retry rather than ship a short one,
       // unless this was the last attempt.
       final words = parsed.passage.body.trim().split(RegExp(r'\s+')).length;
-      if (words < _kMinPassageWords && attempt < _kMaxAttempts) {
-        onRetry?.call(attempt, 'passage was too short');
+      if (words < _kMinPassageWords && attempt < _kMaxContentAttempts) {
+        onRetry?.call('passage was too short', Duration.zero);
         continue;
       }
       return parsed;
     }
-
-    throw DailyArticleException('Failed after $_kMaxAttempts attempts.');
   }
 
   static const int _kMinPassageWords = 380;

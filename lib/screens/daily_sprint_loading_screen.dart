@@ -96,10 +96,9 @@ class _DailySprintLoadingScreenState extends State<DailySprintLoadingScreen> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Several Sarvam calls run one after another, with pauses to '
-                'stay under its free-tier rate limit — this can take a few '
-                'minutes, longer if Sarvam is busy. If this line keeps '
-                'changing, it\'s working.',
+                'Several Sarvam calls run one after another — this can take '
+                'a few minutes, longer if Sarvam is busy and the app has to '
+                'wait and retry. If this line keeps changing, it\'s working.',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: AppColors.textFaint, fontSize: 12),
               ),
