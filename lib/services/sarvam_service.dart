@@ -2,10 +2,12 @@
 // SARVAM SERVICE
 //
 // OpenAI-compatible REST client against Sarvam AI's chat completions API
-// (api.sarvam.ai), used for all CLAT question generation. Sarvam's rate
-// limits are not documented publicly, so every generator keeps the small-
-// batch + pause + backoff approach (429 -> retry with delay) rather than
-// one giant request. That also lets this scale to a 120-question mock (§8).
+// (api.sarvam.ai), used for all CLAT question generation. Every generator
+// splits its work into small batches rather than one giant request, which
+// keeps each response well inside max_tokens and lets this scale to a
+// 120-question mock (§8). Pacing, retries and backoff on 429/503 live in
+// SarvamClient (sarvam_client.dart), which also lists Sarvam's documented
+// rate limits.
 //
 // Covers three sections so far:
 //   - generateQuestions()               -> Legal Reasoning (principle + facts)
@@ -28,35 +30,26 @@
 //                                          through RC archetypes — built for
 //                                          Full Mock Test Mode, §8)
 // All return the same generic QuizQuestion shape (quiz_models.dart) and
-// share the batching/backoff machinery below. English is the one generator
-// that doesn't use flat per-question batches — it groups questions under a
-// shared passage (see generateEnglishQuestions) — but still paces itself
-// with the same pause/backoff constants.
+// share the batching machinery below. English is the one generator that
+// doesn't use flat per-question batches — it groups questions under a
+// shared passage (see generateEnglishQuestions) — but goes through the same
+// SarvamClient for pacing and retries.
 //
 // MODEL: pinned below. Swap this string if the model changes.
 // ============================================================================
 
 import 'dart:convert';
-import 'package:http/http.dart' as http;
 import '../models/quiz_models.dart';
 import 'rss_service.dart';
+import 'sarvam_client.dart';
 
 const String kSarvamModel = 'sarvam-105b-conversations'; // <-- swap here if model changes
-const String _kSarvamChatUrl =
-    'https://api.sarvam.ai/v1/chat/completions';
 
-// Stay comfortably under this model's rate limit (Sarvam's limits are undocumented; tune if you see 429s).
 // Six questions per batch, with observed ~450-900 output tokens/question
-// plus prompt overhead, lands well under that ceiling even on the high end.
+// plus prompt overhead, keeps each response a manageable size and means one
+// failed request only costs six questions' worth of waiting. Request pacing
+// is SarvamClient's job, so there is no fixed pause between batches.
 const int _kMaxQuestionsPerBatch = 6;
-const Duration _kBatchPause = Duration(seconds: 10);
-
-const int _kMaxAttempts = 4;
-const List<Duration> _kRetryDelays = [
-  Duration(seconds: 5),
-  Duration(seconds: 15),
-  Duration(seconds: 30),
-];
 
 // Rules repeated verbatim in every system prompt below — added after real
 // failures observed while testing this model directly: (1) it occasionally
@@ -237,8 +230,8 @@ String _focusInstruction(String? focusTopic) {
 
 class SarvamService {
   /// Generates [count] Legal Reasoning MCQs, internally split into batches
-  /// of up to [_kMaxQuestionsPerBatch] with a pause between batches to stay
-  /// under Sarvam's free-tier tokens/minute cap. Safe to call with count=10
+  /// of up to [_kMaxQuestionsPerBatch], paced by SarvamClient to stay under
+  /// Sarvam's requests-per-minute limit. Safe to call with count=10
   /// (today's Legal Reasoning Test) or a much larger count later (a full
   /// mock) without changes at the call site. [onProgress], if given, is
   /// called after each batch completes with (questions generated so far,
@@ -264,7 +257,7 @@ class SarvamService {
 
   /// Generates [count] GK / Current Affairs MCQs grounded in [headlines]
   /// (pass `RssService.fetchAllHeadlines()`'s result — most-recent-first is
-  /// fine, this takes the top ~15 itself). Same batching/pacing/backoff as
+  /// fine, this takes the top ~15 itself). Same batching (and SarvamClient pacing) as
   /// [generateQuestions].
   static Future<List<QuizQuestion>> generateGkQuestions({
     required String apiKey,
@@ -297,7 +290,7 @@ class SarvamService {
 
   /// Generates [count] Logical Reasoning MCQs (short argument + assumption /
   /// inference / strengthen / weaken / conclusion question, rotated across
-  /// the batch). Same batching/pacing/backoff as [generateQuestions].
+  /// the batch). Same batching (and SarvamClient pacing) as [generateQuestions].
   static Future<List<QuizQuestion>> generateLogicalReasoningQuestions({
     required String apiKey,
     int count = 10,
@@ -315,7 +308,7 @@ class SarvamService {
   }
 
   /// Generates [count] Quantitative Techniques MCQs (short numeric passage
-  /// + basic-maths question). Same batching/pacing/backoff as
+  /// + basic-maths question). Same batching (and SarvamClient pacing) as
   /// [generateQuestions]. The data the question needs is always spelled out
   /// in the passage text itself — there is no chart/image rendering in this
   /// app, so the model is instructed never to rely on one.
@@ -339,8 +332,7 @@ class SarvamService {
   /// [_kQuestionsPerPassage] questions each (so count=10 -> 2 passages,
   /// count=14 -> 3 passages of 5/5/4). Each passage is its own request —
   /// generating the passage and its questions together keeps them
-  /// consistent — with the same [_kBatchPause]/backoff pacing as the other
-  /// generators between passages. Every returned QuizQuestion carries its
+  /// consistent — paced by SarvamClient like every other generator. Every returned QuizQuestion carries its
   /// passage's text in [QuizQuestion.passage] so the (shared) quiz-taking UI
   /// can show it above the question.
   static Future<List<QuizQuestion>> generateEnglishQuestions({
@@ -351,16 +343,10 @@ class SarvamService {
   }) async {
     final questions = <QuizQuestion>[];
     var remaining = count;
-    var isFirstPassage = true;
 
     while (remaining > 0) {
       final passageSize =
           remaining > _kQuestionsPerPassage ? _kQuestionsPerPassage : remaining;
-
-      if (!isFirstPassage) {
-        await Future.delayed(_kBatchPause);
-      }
-      isFirstPassage = false;
 
       final passageQuestions = await _generatePassageBatch(
         apiKey: apiKey,
@@ -383,63 +369,38 @@ class SarvamService {
     final userContent =
         'Write one original ~450-500 word passage and exactly $questionCount questions about it now, via the submit_rc_passage tool, rotating through the main-idea/inference/vocabulary/tone/supported-statement archetypes.${_focusInstruction(focusTopic)}';
 
-    for (var attempt = 1; attempt <= _kMaxAttempts; attempt++) {
-      http.Response response;
-      try {
-        response = await http
-            .post(
-              Uri.parse(_kSarvamChatUrl),
-              headers: {
-                'Authorization': 'Bearer $apiKey',
-                'api-subscription-key': apiKey,
-                'Content-Type': 'application/json',
-              },
-              body: jsonEncode({
-                'model': kSarvamModel,
-                'messages': [
-                  {'role': 'system', 'content': _kEnglishSystemPrompt},
-                  {'role': 'user', 'content': userContent},
-                ],
-                'tools': [_submitRcPassageTool(questionCount)],
-                'tool_choice': {
-                  'type': 'function',
-                  'function': {'name': 'submit_rc_passage'},
-                },
-                // Passage (~450-500 words, ~650-700 tokens) plus
-                // questionCount questions.
-                'max_tokens': 900 * questionCount + 1200,
-              }),
-            )
-            .timeout(const Duration(seconds: 60));
-      } catch (e) {
-        if (attempt < _kMaxAttempts) {
-          await Future.delayed(_kRetryDelays[attempt - 1]);
-          continue;
-        }
-        throw SarvamApiException('Network error — $e');
-      }
+    final responseBody = await _post(
+      apiKey: apiKey,
+      body: {
+        'model': kSarvamModel,
+        'messages': [
+          {'role': 'system', 'content': _kEnglishSystemPrompt},
+          {'role': 'user', 'content': userContent},
+        ],
+        'tools': [_submitRcPassageTool(questionCount)],
+        'tool_choice': {
+          'type': 'function',
+          'function': {'name': 'submit_rc_passage'},
+        },
+        // Passage (~450-500 words, ~650-700 tokens) plus
+        // questionCount questions.
+        'max_tokens': 900 * questionCount + 1200,
+      },
+    );
+    return _parsePassageBatch(responseBody);
+  }
 
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        throw SarvamApiException('API key was rejected. Check it in Settings.');
-      }
-
-      if (response.statusCode == 429 || response.statusCode == 503) {
-        if (attempt < _kMaxAttempts) {
-          await Future.delayed(_kRetryDelays[attempt - 1]);
-          continue;
-        }
-        throw SarvamApiException(
-            'Sarvam is rate-limiting requests right now. Try again in a minute.');
-      }
-
-      if (response.statusCode != 200) {
-        throw SarvamApiException('Sarvam returned HTTP ${response.statusCode}.');
-      }
-
-      return _parsePassageBatch(response.body);
+  /// Sends one request through the shared [SarvamClient] and maps its
+  /// errors onto this service's own exception type, keeping the message.
+  static Future<String> _post({
+    required String apiKey,
+    required Map<String, dynamic> body,
+  }) async {
+    try {
+      return await SarvamClient.instance.postChat(apiKey: apiKey, body: body);
+    } on SarvamRequestException catch (e) {
+      throw SarvamApiException(e.message);
     }
-
-    throw SarvamApiException('Failed after $_kMaxAttempts attempts.');
   }
 
   static Map<String, dynamic> _submitRcPassageTool(int questionCount) => {
@@ -548,17 +509,11 @@ class SarvamService {
   }) async {
     final questions = <QuizQuestion>[];
     var remaining = count;
-    var isFirstBatch = true;
 
     while (remaining > 0) {
       final batchSize = remaining > _kMaxQuestionsPerBatch
           ? _kMaxQuestionsPerBatch
           : remaining;
-
-      if (!isFirstBatch) {
-        await Future.delayed(_kBatchPause);
-      }
-      isFirstBatch = false;
 
       final batch = await _generateBatch(
         apiKey: apiKey,
@@ -580,63 +535,25 @@ class SarvamService {
     required String systemPrompt,
     required String userContent,
   }) async {
-    for (var attempt = 1; attempt <= _kMaxAttempts; attempt++) {
-      http.Response response;
-      try {
-        response = await http
-            .post(
-              Uri.parse(_kSarvamChatUrl),
-              headers: {
-                'Authorization': 'Bearer $apiKey',
-                'api-subscription-key': apiKey,
-                'Content-Type': 'application/json',
-              },
-              body: jsonEncode({
-                'model': kSarvamModel,
-                'messages': [
-                  {'role': 'system', 'content': systemPrompt},
-                  {'role': 'user', 'content': userContent},
-                ],
-                'tools': [_submitMcqsTool(count)],
-                'tool_choice': {
-                  'type': 'function',
-                  'function': {'name': 'submit_mcqs'},
-                },
-                // Generous ceiling, not a target — actual usage per
-                // question has run ~450-900 tokens in testing.
-                'max_tokens': 900 * count + 500,
-              }),
-            )
-            .timeout(const Duration(seconds: 60));
-      } catch (e) {
-        if (attempt < _kMaxAttempts) {
-          await Future.delayed(_kRetryDelays[attempt - 1]);
-          continue;
-        }
-        throw SarvamApiException('Network error — $e');
-      }
-
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        throw SarvamApiException('API key was rejected. Check it in Settings.');
-      }
-
-      if (response.statusCode == 429 || response.statusCode == 503) {
-        if (attempt < _kMaxAttempts) {
-          await Future.delayed(_kRetryDelays[attempt - 1]);
-          continue;
-        }
-        throw SarvamApiException(
-            'Sarvam is rate-limiting requests right now. Try again in a minute.');
-      }
-
-      if (response.statusCode != 200) {
-        throw SarvamApiException('Sarvam returned HTTP ${response.statusCode}.');
-      }
-
-      return _parseBatch(response.body);
-    }
-
-    throw SarvamApiException('Failed after $_kMaxAttempts attempts.');
+    final responseBody = await _post(
+      apiKey: apiKey,
+      body: {
+        'model': kSarvamModel,
+        'messages': [
+          {'role': 'system', 'content': systemPrompt},
+          {'role': 'user', 'content': userContent},
+        ],
+        'tools': [_submitMcqsTool(count)],
+        'tool_choice': {
+          'type': 'function',
+          'function': {'name': 'submit_mcqs'},
+        },
+        // Generous ceiling, not a target — actual usage per
+        // question has run ~450-900 tokens in testing.
+        'max_tokens': 900 * count + 500,
+      },
+    );
+    return _parseBatch(responseBody);
   }
 
   static Map<String, dynamic> _submitMcqsTool(int count) => {
