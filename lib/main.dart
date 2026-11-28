@@ -31,6 +31,7 @@ import 'services/sprint_history_service.dart';
 import 'services/usage_tracker_service.dart';
 import 'models/activity_models.dart';
 import 'screens/parent_dashboard_screen.dart';
+import 'cloud/cloud_sync_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/home_widgets.dart';
 
@@ -42,6 +43,9 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await NotificationService.instance.init();
   await UsageTrackerService.instance.init();
+  // Not awaited: sync must never delay start-up (it is a no-op until
+  // Firebase is configured and a parent signs in).
+  unawaited(CloudSyncService.instance.init());
   runApp(const ClatPacerApp());
 }
 

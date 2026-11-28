@@ -10,6 +10,7 @@ import '../main.dart' show AppColors, AppStyle;
 import '../services/api_key_service.dart';
 import '../widgets/reminder_settings_tile.dart';
 import 'parent_dashboard_screen.dart';
+import 'parent_sync_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -98,6 +99,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
                               builder: (_) => const ParentDashboardScreen()),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Card(
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 18, vertical: 6),
+                        leading: const Icon(Icons.cloud_sync_rounded,
+                            color: AppColors.primaryText),
+                        title: const Text('Parent dashboard sync',
+                            style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textPrimary)),
+                        subtitle: const Text(
+                            'See progress online from your own phone',
+                            style: TextStyle(color: AppColors.textMuted)),
+                        trailing: const Icon(Icons.chevron_right_rounded,
+                            color: AppColors.textFaint),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                              builder: (_) => const ParentSyncScreen()),
                         ),
                       ),
                     ),
